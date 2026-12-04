@@ -64,8 +64,8 @@
       },
       async attachmentUrl(a) { return a.url; },
       /* uploaded documents (any file type) live in IndexedDB in demo mode: localStorage is far too small for them */
-      async listDocs() { const all = (await idbTx('readonly', (s) => s.getAll())) || []; return all.map((d) => ({ id: d.id, title: d.title, desc: d.desc, size: d.size, fileName: d.fileName || '', mime: d.mime || '', team: d.team, name: d.name, uploaderId: d.uploaderId, ts: d.ts })); },
-      async addDoc(p, { file, title, desc }) { const id = uid(); await idbTx('readwrite', (s) => s.put({ id, title, desc: desc || '', size: file.size, fileName: file.name, mime: file.type || '', team: p.team, name: p.name, uploaderId: p.id, ts: Date.now(), blob: file })); return id; },
+      async listDocs() { const all = (await idbTx('readonly', (s) => s.getAll())) || []; return all.map((d) => ({ id: d.id, title: d.title, desc: d.desc, size: d.size, fileName: d.fileName || '', mime: d.mime || '', parentId: d.parentId || '', team: d.team, name: d.name, uploaderId: d.uploaderId, ts: d.ts })); },
+      async addDoc(p, { file, title, desc, parentId }) { const id = uid(); await idbTx('readwrite', (s) => s.put({ id, title, desc: desc || '', size: file.size, fileName: file.name, mime: file.type || '', parentId: parentId || '', team: p.team, name: p.name, uploaderId: p.id, ts: Date.now(), blob: file })); return id; },
       async deleteDoc(d) { await idbTx('readwrite', (s) => s.delete(d.id)); },
       async docUrl(d) { return URL.createObjectURL(await this.docBlob(d)); },
       async docBlob(d) { const r = await idbTx('readonly', (s) => s.get(d.id)); if (!r) throw new Error('Document not found'); return r.blob; },
@@ -176,13 +176,15 @@
       async listDocs() {
         const r = await sb.from('documents').select('*').order('created_at', { ascending: false });
         if (r.error) { if (/does not exist|schema cache|relation/i.test(r.error.message || '')) return []; throw r.error; }
-        return r.data.map((d) => ({ id: d.id, title: d.title, desc: d.description || '', size: d.size, fileName: d.file_name || '', mime: d.mime || '', team: d.team, name: d.display_name, uploaderId: d.uploader, ts: toTs(d.created_at), path: d.path }));
+        return r.data.map((d) => ({ id: d.id, title: d.title, desc: d.description || '', size: d.size, fileName: d.file_name || '', mime: d.mime || '', parentId: (/^([^/]+)\//.exec(d.path || '') || [])[1] || '', team: d.team, name: d.display_name, uploaderId: d.uploader, ts: toTs(d.created_at), path: d.path }));
       },
-      async addDoc(p, { file, title, desc }) {
-        const ext = ((/\.([A-Za-z0-9]{1,12})$/.exec(file.name) || [])[1] || '').toLowerCase(), path = ext ? `${uid()}.${ext}` : uid();
+      /* an extra file of a document is a row of its own, stored under that document's id: <parentId>/<file> */
+      async addDoc(p, { file, title, desc, parentId }) {
+        const ext = ((/\.([A-Za-z0-9]{1,12})$/.exec(file.name) || [])[1] || '').toLowerCase(), path = (parentId ? `${parentId}/` : '') + uid() + (ext ? `.${ext}` : '');
         ok(await sb.storage.from('documents').upload(path, file, { contentType: file.type || 'application/octet-stream' }));
-        const r = await sb.from('documents').insert({ title, description: desc || null, path, file_name: file.name, mime: file.type || null, size: file.size, uploader: p.id, team: p.team, display_name: p.name });
+        const r = await sb.from('documents').insert({ title, description: desc || null, path, file_name: file.name, mime: file.type || null, size: file.size, uploader: p.id, team: p.team, display_name: p.name }).select('id').single();
         if (r.error) { await sb.storage.from('documents').remove([path]); throw r.error; }
+        return r.data.id;
       },
       async deleteDoc(d) { ok(await sb.from('documents').delete().eq('id', d.id)); await sb.storage.from('documents').remove([d.path]); },
       async docUrl(d, download) {

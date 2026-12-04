@@ -7,7 +7,7 @@
 <link rel="icon" href="assets/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Sora:wght@500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=23">
+<link rel="stylesheet" href="styles.css?v=24">
 </head>
 <body>
 <main>
@@ -77,14 +77,16 @@
 <!-- document preview (pages + comments) -->
 <section class="docview" id="docview" hidden></section>
 
-<!-- upload a file -->
+<!-- upload files -->
 <section class="docup" id="docup" hidden>
   <div class="docup-card" role="dialog" aria-modal="true" aria-labelledby="up-h">
-    <div class="up-head"><h2 id="up-h">Upload a file</h2><button class="btn ghost icon-only" data-up="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
-    <label class="up-drop" id="up-drop" for="up-file"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M4 20h16"/></svg><b>Choose a file</b><small id="up-name">PDF, Word, Excel, CSV, images or any other file, up to 50 MB</small></label>
-    <input type="file" id="up-file" hidden>
-    <label class="up-f">Title<input id="up-title" type="text" maxlength="200" placeholder="e.g. Reports redesign"></label>
-    <label class="up-f">Description <span>(optional)</span><textarea id="up-desc" maxlength="400" placeholder="What is this document about?"></textarea></label>
+    <div class="up-head"><h2 id="up-h">Upload files</h2><button class="btn ghost icon-only" data-up="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <label class="up-drop" id="up-drop" for="up-file"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M4 20h16"/></svg><b id="up-pick">Choose files</b><small id="up-name">PDF, Word, Excel, CSV, images or any other files. Pick several at once, up to 50 MB each.</small></label>
+    <input type="file" id="up-file" multiple hidden>
+    <ul class="up-list" id="up-list"></ul>
+    <div class="up-mode" id="up-mode" hidden><button type="button" class="on" data-up="mode" data-m="one"><b>One document</b><small>All files together in one card</small></button><button type="button" data-up="mode" data-m="separate"><b>Separate documents</b><small>A card for each file</small></button></div>
+    <label class="up-f" id="up-title-f">Title<input id="up-title" type="text" maxlength="200" placeholder="e.g. Reports redesign"></label>
+    <label class="up-f" id="up-desc-f">Description <span>(optional)</span><textarea id="up-desc" maxlength="400" placeholder="What is this document about?"></textarea></label>
     <p class="login-err" id="up-err" role="alert"></p>
     <div class="up-row"><button class="btn ghost" data-up="close">Cancel</button><button class="btn primary" id="up-go" disabled>Upload</button></div>
   </div>
@@ -120,12 +122,12 @@
 <div class="toast" id="toast" role="status"></div>
 
 <script src="config.js?v=14"></script>
-<script src="store.js?v=23"></script>
+<script src="store.js?v=24"></script>
 <script src="logos.js?v=14"></script>
 <script src="data.js?v=14"></script>
-<script src="tpl.js?v=23"></script>
-<script src="meet.js?v=23"></script>
-<script src="docs.js?v=23"></script>
-<script src="app.js?v=23"></script>
+<script src="tpl.js?v=24"></script>
+<script src="meet.js?v=24"></script>
+<script src="docs.js?v=24"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>

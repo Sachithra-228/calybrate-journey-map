@@ -11,11 +11,21 @@
   const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  let api = null, view = 'roadmap', uploaded = [], pdfjs = null, cur = null, pendingFile = null, kind = 'comment', tab = 'page';
+  let api = null, view = 'roadmap', uploaded = [], pdfjs = null, cur = null, up = null, kind = 'comment', tab = 'page';
   const nodeId = (id, p) => `doc:${id}:${p}`;
   const parseNode = (nid) => { const m = /^doc:(.+):(\d+)$/.exec(nid || ''); return m ? { id: m[1], page: +m[2] } : null; };
   const allDocs = () => [...BUILTIN.map((d) => ({ ...d, builtin: true })), ...uploaded];
   const find = (id) => allDocs().find((d) => d.id === id);
+  /* A document can hold several files. The first is the document itself; each extra one is a row of its own
+     that points at it with parentId. Every file keeps its own comments. */
+  const parentOf = (d) => (d && d.parentId ? uploaded.find((x) => x.id === d.parentId && !x.parentId) : null);
+  const rootOf = (d) => parentOf(d) || d;
+  const topDocs = () => allDocs().filter((d) => !parentOf(d));
+  const filesOf = (r) => [r, ...uploaded.filter((x) => x.parentId === r.id).sort((a, b) => a.ts - b.ts)];
+  const isMine = (d) => !d.builtin && !!api.profile() && d.uploaderId === api.profile().id;
+  const fileLabel = (d) => d.fileName || d.title;
+  const titleFrom = (name) => name.replace(/\.[A-Za-z0-9]{1,12}$/, '').replace(/[-_]+/g, ' ').trim().slice(0, 200) || name.slice(0, 200);
+  const MAX_UPLOAD = 50 * 1024 * 1024;
   const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
   /* file types: PDFs get the page viewer, everything else gets a single preview (shared with Meetings) */
   const extIn = (n) => ((/\.([A-Za-z0-9]{1,12})$/.exec(n || '') || [])[1] || '').toLowerCase();
@@ -65,24 +75,26 @@
   }
 
   /* ---------------- list ---------------- */
-  const commentCount = (id) => api.S().comments.filter((c) => c.nodeId.startsWith(`doc:${id}:`)).length;
-  const openIssues = (id) => api.S().comments.filter((c) => c.nodeId.startsWith(`doc:${id}:`) && c.kind === 'issue' && !c.resolved).length;
+  function groupComments(r) {
+    const ids = new Set(filesOf(r).map((f) => f.id));
+    return api.S().comments.filter((c) => { const n = parseNode(c.nodeId); return n && ids.has(n.id); });
+  }
   function card(d) {
-    const cc = commentCount(d.id), oi = openIssues(d.id), mine = !d.builtin && api.profile() && d.uploaderId === api.profile().id;
+    const files = filesOf(d), many = files.length > 1, cs = groupComments(d), oi = cs.filter((c) => c.kind === 'issue' && !c.resolved).length, mine = isMine(d);
     return `<article class="dcard" data-doc="${api.esc(d.id)}">
-      <div class="dthumb k-${extClass(d)}"${['pdf', 'image'].includes(kindOf(d)) ? ` data-thumb="${api.esc(d.id)}"` : ''}><span class="dpdf">${sv('doc', 'dsvg')}<b>${api.esc(extLabel(d))}</b></span>${d.tag ? `<span class="dtag">${api.esc(d.tag)}</span>` : ''}</div>
+      <div class="dthumb k-${extClass(d)}"${['pdf', 'image'].includes(kindOf(d)) ? ` data-thumb="${api.esc(d.id)}"` : ''}><span class="dpdf">${sv('doc', 'dsvg')}<b>${api.esc(extLabel(d))}</b></span>${d.tag ? `<span class="dtag">${api.esc(d.tag)}</span>` : ''}${many ? `<span class="dmore">+${files.length - 1} more</span>` : ''}</div>
       <div class="dbody"><h3>${api.esc(d.title)}</h3><p>${api.esc(d.desc || 'No description.')}</p>
-        <div class="dmeta">${d.pages ? `<span>${d.pages} pages</span>` : ''}<span>${mb(d.size)}</span>${d.builtin ? '<span>Built in</span>' : `<span>${api.teamBadge(d.team)} ${api.esc(d.name || '')} · ${api.ago(d.ts)}</span>`}</div>
-        <div class="dact"><button class="btn primary" data-da="open" data-id="${api.esc(d.id)}">${sv('eye')} Preview</button><button class="btn ghost" data-da="download" data-id="${api.esc(d.id)}">${sv('dl')} Download</button>
-          <span class="dcm" title="Comments on this document">${sv('chat')} ${cc}${oi ? ` <b class="iss">${oi} open</b>` : ''}</span>${mine ? `<button class="btn ghost icon-only danger-t" data-da="delete" data-id="${api.esc(d.id)}" title="Delete this document" aria-label="Delete">${sv('trash')}</button>` : ''}</div></div></article>`;
+        <div class="dmeta">${many ? `<span>${files.length} files</span>` : d.pages ? `<span>${d.pages} pages</span>` : ''}${many ? '' : `<span>${mb(d.size)}</span>`}${d.builtin ? '<span>Built in</span>' : `<span>${api.teamBadge(d.team)} ${api.esc(d.name || '')} · ${api.ago(d.ts)}</span>`}<span class="dcm" title="Comments on this document">${sv('chat')} ${cs.length}${oi ? ` <b class="iss">${oi} open</b>` : ''}</span></div>
+        <div class="dact"><button class="btn primary" data-da="open" data-id="${api.esc(d.id)}">${sv('eye')} Preview</button><button class="btn ghost" data-da="download" data-id="${api.esc(d.id)}"${many ? ` title="Download all ${files.length} files"` : ''}>${sv('dl')} Download</button>
+          ${mine ? `<span class="dmine"><button class="btn ghost icon-only" data-da="addfiles" data-id="${api.esc(d.id)}" title="Add files to this document" aria-label="Add files">${sv('plus')}</button><button class="btn ghost icon-only danger-t" data-da="delete" data-id="${api.esc(d.id)}" title="Delete this document" aria-label="Delete">${sv('trash')}</button></span>` : ''}</div></div></article>`;
   }
   function renderList() {
     if (!api) return;
     const v = $('#docs-view');
     v.innerHTML = `<div class="vhead"><div><h1>Documents</h1><p>Documents and files for both teams. Preview them here, download a copy, and comment on them.</p></div>
-      <div class="vact"><button class="btn primary" data-da="upload">${sv('up')} Upload file</button></div></div>
-      <div class="dgrid">${allDocs().map(card).join('')}
-        <button class="dcard dadd" data-da="upload"><span class="dplus">${sv('plus', 'dsvg')}</span><b>Upload a file</b><small>or drop a file here</small></button></div>`;
+      <div class="vact"><button class="btn primary" data-da="upload">${sv('up')} Upload files</button></div></div>
+      <div class="dgrid">${topDocs().map(card).join('')}
+        <button class="dcard dadd" data-da="upload"><span class="dplus">${sv('plus', 'dsvg')}</span><b>Upload files</b><small>or drop them here</small></button></div>`;
     thumbs();
   }
   /* card picture, made once when the card scrolls into view: first page for PDFs, the picture itself for images */
@@ -110,30 +122,110 @@
   async function loadUploaded() { try { uploaded = await api.store.listDocs(); } catch (e) { uploaded = []; } }
 
   /* ---------------- upload ---------------- */
-  const UP_HINT = 'PDF, Word, Excel, CSV, images or any other file, up to 50 MB';
-  function openUpload(file) {
-    pendingFile = null; $('#docup').hidden = false; $('#up-err').textContent = ''; $('#up-title').value = ''; $('#up-desc').value = ''; $('#up-name').textContent = UP_HINT; $('#up-go').disabled = true; $('#up-drop').classList.remove('has');
-    if (file) pickFile(file);
+  const UP_HINT = 'PDF, Word, Excel, CSV, images or any other files. Pick several at once, up to 50 MB each.';
+  /* target: the document that gets the files; without it a new document (or one per file) is made */
+  function openUpload(files, target) {
+    if (up && up.busy) { $('#docup').hidden = false; return; }
+    up = { files: [], target: target || null, mode: 'one', auto: '', busy: false };
+    $('#docup').hidden = false; $('#up-err').textContent = ''; $('#up-title').value = ''; $('#up-desc').value = '';
+    renderUpload();
+    if (files) addPicked(files);
   }
-  function pickFile(f) {
-    const err = $('#up-err'); err.textContent = '';
-    if (!f) return;
-    if (f.size > 50 * 1024 * 1024) { err.textContent = 'That file is over 50 MB. Compress it or split it first.'; return; }
-    pendingFile = f; $('#up-name').textContent = `${f.name} · ${mb(f.size)}`; $('#up-drop').classList.add('has'); $('#up-go').disabled = false;
-    if (!$('#up-title').value) $('#up-title').value = f.name.replace(/\.[A-Za-z0-9]{1,12}$/, '').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+  function closeUpload() {
+    if (up && up.busy) { api.toast('Please wait, the files are still uploading'); return; }
+    $('#docup').hidden = true; up = null;
+  }
+  function autoTitle() {
+    const t = $('#up-title');
+    if (t.value && t.value !== up.auto) return;
+    up.auto = up.files.length ? titleFrom(up.files[0].name) : ''; t.value = up.auto;
+  }
+  function addPicked(list) {
+    if (!up || up.busy) return;
+    const big = [];
+    list.forEach((f) => {
+      if (f.size > MAX_UPLOAD) big.push(f.name);
+      else if (!up.files.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) up.files.push(f);
+    });
+    $('#up-err').textContent = big.length ? `Over 50 MB, so not added: ${big.join(', ')}` : '';
+    autoTitle(); renderUpload();
+  }
+  function renderUpload() {
+    const n = up.files.length, add = !!up.target, separate = !add && n > 1 && up.mode === 'separate';
+    $('#up-h').textContent = add ? `Add files to “${up.target.title}”` : 'Upload files';
+    $('#up-pick').textContent = n ? 'Add more files' : 'Choose files';
+    $('#up-name').textContent = n ? `${n} file${n > 1 ? 's' : ''} selected · ${mb(up.files.reduce((s, f) => s + f.size, 0))}` : UP_HINT;
+    $('#up-drop').classList.toggle('has', n > 0);
+    $('#up-list').innerHTML = up.files.map((f, i) => { const x = { fileName: f.name, mime: f.type }; return `<li><span class="mt-ext ${CalMeet.files.cls(x)}">${api.esc((extIn(f.name) || 'file').slice(0, 4))}</span><span class="un">${api.esc(f.name)}</span><small>${mb(f.size)}</small><button type="button" data-up="rm" data-i="${i}" aria-label="Remove ${api.esc(f.name)}"${up.busy ? ' disabled' : ''}>${sv('x')}</button></li>`; }).join('');
+    $('#up-mode').hidden = add || n < 2;
+    $$('#up-mode button').forEach((b) => b.classList.toggle('on', b.dataset.m === up.mode));
+    $('#up-title-f').hidden = add || separate; $('#up-desc-f').hidden = add;
+    const go = $('#up-go'); go.disabled = !n || up.busy; if (!up.busy) go.textContent = n > 1 ? `Upload ${n} files` : 'Upload';
   }
   async function doUpload() {
-    if (!pendingFile) return;
-    const title = $('#up-title').value.trim() || pendingFile.name, btn = $('#up-go'); btn.disabled = true; btn.textContent = 'Uploading…';
-    try {
-      await api.store.addDoc(api.profile(), { file: pendingFile, title, desc: $('#up-desc').value.trim() });
-      $('#docup').hidden = true; await loadUploaded(); renderList(); api.toast('Document uploaded');
-    } catch (e) {
-      const m = e.message || String(e);
-      $('#up-err').textContent = /mime type .*not supported|invalid_mime_type/i.test(m) ? 'The shared storage still accepts PDFs only. Run the updated supabase/documents.sql in Supabase once (see SETUP.md).'
-        : /documents|relation|schema cache|bucket/i.test(m) ? 'Uploads need a one-time setup: run supabase/documents.sql in Supabase (see SETUP.md).' : m;
+    if (!up || up.busy || !up.files.length) return;
+    const job = up, queue = job.files.slice(), separate = !job.target && job.mode === 'separate' && queue.length > 1;
+    const title = $('#up-title').value.trim(), desc = $('#up-desc').value.trim(), go = $('#up-go');
+    let parent = job.target ? job.target.id : '', done = 0, first = '', failed = null;
+    job.busy = true; $('#up-err').textContent = ''; renderUpload();
+    for (const f of queue) {
+      go.textContent = queue.length > 1 ? `Uploading ${done + 1} of ${queue.length}…` : 'Uploading…';
+      const isNew = !separate && !parent;
+      try {
+        const id = await api.store.addDoc(api.profile(), { file: f, title: isNew && title ? title : titleFrom(f.name), desc: separate || isNew ? desc : '', parentId: separate ? '' : parent });
+        if (isNew) parent = id;
+        first = first || id; done++; job.files.splice(job.files.indexOf(f), 1); renderUpload();
+      } catch (e) { failed = { f, e }; break; }
     }
-    btn.textContent = 'Upload'; btn.disabled = !pendingFile;
+    job.busy = false;
+    await loadUploaded();
+    if (failed) {
+      /* whatever is left stays listed; a retry adds it to the document that was already made */
+      if (!separate && parent) job.target = find(parent) || job.target;
+      renderUpload();
+      const m = failed.e.message || String(failed.e);
+      const why = /mime type .*not supported|invalid_mime_type/i.test(m) ? 'The shared storage still accepts PDFs only. Run the updated supabase/documents.sql in Supabase once (see SETUP.md).'
+        : /documents|relation|schema cache|bucket/i.test(m) ? 'Uploads need a one-time setup: run supabase/documents.sql in Supabase (see SETUP.md).' : m;
+      $('#up-err').textContent = `Could not upload ${failed.f.name}. ${why}${done ? ` ${done} of ${queue.length} uploaded.` : ''}`;
+      if (cur) renderStrip(); else renderList();
+      return;
+    }
+    $('#docup').hidden = true; up = null; api.toast(done > 1 ? `${done} files uploaded` : 'File uploaded');
+    if (cur) openDoc(first, 1); else renderList();
+  }
+
+  /* the files of the open document, shown under the viewer's top bar */
+  function stripHtml(d) {
+    if (d.builtin) return '';
+    const root = rootOf(d), files = filesOf(root), mine = isMine(root);
+    if (files.length < 2 && !mine) return '';
+    return files.map((f) => {
+      const n = api.S().comments.filter((c) => c.nodeId.startsWith(`doc:${f.id}:`)).length;
+      return `<span class="dvf ${f.id === d.id ? 'on' : ''}"><button data-dv="file" data-id="${api.esc(f.id)}" title="${api.esc(fileLabel(f))}"><span class="mt-ext ${extClass(f)}">${api.esc(extLabel(f))}</span><span class="dvf-n">${api.esc(fileLabel(f))}</span>${n ? `<b>${n}</b>` : ''}</button>${f.id !== root.id && isMine(f) ? `<button class="dvf-x" data-dv="rmfile" data-id="${api.esc(f.id)}" title="Remove this file" aria-label="Remove ${api.esc(fileLabel(f))}">${sv('x')}</button>` : ''}</span>`;
+    }).join('') + (mine ? `<button class="btn ghost sm dvf-add" data-dv="addfiles">${sv('plus')} Add files</button>` : '');
+  }
+  function renderStrip() {
+    const el = $('#dv-files'); if (!el || !cur) return;
+    const at = el.scrollLeft, html = stripHtml(find(cur.d.id) || cur.d);
+    el.innerHTML = html; el.hidden = !html; el.scrollLeft = at;
+  }
+  function showCurrentInStrip() { const el = $('#dv-files'), on = el && $('.dvf.on', el); if (on) el.scrollLeft = Math.max(0, on.offsetLeft - 60); }
+  async function removeFile(f) {
+    const root = rootOf(f), open = cur && cur.d.id === f.id;
+    if (!confirm(`Remove “${fileLabel(f)}” from this document for both teams? Its comments stay in the activity feed.`)) return;
+    await api.guard(async () => { await api.store.deleteDoc(f); await loadUploaded(); api.toast('File removed'); });
+    if (!cur) return;
+    if (open && !find(f.id)) openDoc(root.id, 1); else renderStrip();
+  }
+  async function deleteDocument(d) {
+    const files = filesOf(d);
+    if (!confirm(`Delete “${d.title}”${files.length > 1 ? ` and all ${files.length} of its files` : ''} for both teams? Comments stay in the activity feed.`)) return;
+    await api.guard(async () => {
+      /* extra files first: if something fails, the document is still there to try again */
+      for (const f of files.slice(1).filter(isMine)) await api.store.deleteDoc(f);
+      await api.store.deleteDoc(d); api.toast('Document deleted');
+    });
+    await loadUploaded(); renderList();
   }
 
   /* ---------------- viewer ---------------- */
@@ -170,11 +262,12 @@
   async function openFile(d) {
     const dv = $('#docview'), f = fileOf(d), me = { d, file: true, page: 0, total: 0, pdf: null, titles: {}, urls: [], tok: Date.now() };
     cur = me; kind = 'comment'; tab = 'doc'; dv.hidden = false; dv.classList.remove('nav-open', 'side-open'); document.body.classList.add('doc-open');
-    dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} <span class="hide-m">Documents</span></button><span class="mt-ext ${extClass(d)}">${api.esc(extLabel(d))}</span><strong class="dv-title">${api.esc(d.title)}</strong>
+    dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} <span class="hide-m">Documents</span></button><span class="mt-ext ${extClass(d)}">${api.esc(extLabel(d))}</span><strong class="dv-title">${api.esc(rootOf(d).title)}</strong>
       <div class="dv-ctl"><span class="dv-page">${mb(d.size)}</span><button class="btn ghost hide-m" data-dv="link" title="Copy a link to this file">${sv('link')} Link</button><button class="btn primary" data-dv="download">${sv('dl')} <span class="hide-m">Download</span></button>
         <button class="btn ghost dv-cbtn" data-dv="comments" aria-label="Comments">${sv('chat')} <b id="dv-cc"></b></button></div></div>
+      <div class="dv-files" id="dv-files" hidden></div>
       <div class="dv-main"><div class="dv-file mtp-body" id="dv-file"><div class="mtp-msg"><span class="mtp-spin"></span>Loading preview…</div></div><aside class="dv-side" id="dv-side"></aside></div>`;
-    renderSide(); updateTop();
+    renderStrip(); showCurrentInStrip(); renderSide(); updateTop();
     history.replaceState(null, '', location.pathname + location.search + `#documents/${d.id}`);
     api.markNodeSeen(nodeId(d.id, 0));
     const body = $('#dv-file'), alive = () => cur === me;
@@ -197,16 +290,17 @@
     const d = cur.d, dv = $('#docview');
     const keepScroll = $('#dv-scroll') ? $('#dv-scroll').scrollTop : 0;
     if (!cur.pdf) {
-      dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} Documents</button><strong class="dv-title">${api.esc(d.title)}</strong></div><div class="dv-msg">${err ? `<p class="bad">${api.esc(err)}</p><button class="btn ghost" data-dv="close">Back</button>` : `<div class="spin"></div><p>${api.esc(msg || 'Loading…')}</p>`}</div>`;
-      return;
+      dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} Documents</button><strong class="dv-title">${api.esc(rootOf(d).title)}</strong></div><div class="dv-files" id="dv-files" hidden></div><div class="dv-msg">${err ? `<p class="bad">${api.esc(err)}</p><button class="btn ghost" data-dv="close">Back</button>` : `<div class="spin"></div><p>${api.esc(msg || 'Loading…')}</p>`}</div>`;
+      renderStrip(); showCurrentInStrip(); return;
     }
     if (!$('#dv-scroll')) {
-      dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} <span class="hide-m">Documents</span></button><strong class="dv-title">${api.esc(d.title)}</strong>
+      dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} <span class="hide-m">Documents</span></button><strong class="dv-title">${api.esc(rootOf(d).title)}</strong>
         <div class="dv-ctl"><button class="btn ghost dv-pbtn" data-dv="pages" aria-label="Pages">${sv('list')} <b id="dv-pb"></b></button><span class="dv-page" id="dv-pg"></span><button class="btn ghost icon-only" data-dv="zout" aria-label="Zoom out">${sv('minus')}</button><span class="dv-z" id="dv-z"></span><button class="btn ghost icon-only" data-dv="zin" aria-label="Zoom in">${sv('plus')}</button><button class="btn ghost icon-only hide-m" data-dv="fit" aria-label="Fit width">${sv('fit')}</button>
           <button class="btn ghost hide-m" data-dv="link" title="Copy a link to this page">${sv('link')} Link</button><button class="btn primary" data-dv="download">${sv('dl')} <span class="hide-m">Download</span></button>
           <button class="btn ghost dv-cbtn" data-dv="comments" aria-label="Comments">${sv('chat')} <b id="dv-cc"></b></button></div></div>
+        <div class="dv-files" id="dv-files" hidden></div>
         <div class="dv-main"><nav class="dv-nav" id="dv-nav"><div class="lbl">Pages</div><div id="dv-list"></div></nav><div class="dv-scroll" id="dv-scroll"><div class="dv-pages" id="dv-pages"></div></div><aside class="dv-side" id="dv-side"></aside></div>`;
-      mountPages();
+      mountPages(); renderStrip(); showCurrentInStrip();
     }
     renderNav(); renderSide(); updateTop();
     if (keepScroll && $('#dv-scroll')) $('#dv-scroll').scrollTop = keepScroll;
@@ -284,7 +378,7 @@
     const title = cur.titles[cur.page] || '';
     const tabs = cur.file ? `<button class="on">Comments${docN ? ` <b>${docN}</b>` : ''}</button>` : `<button data-dv="tab" data-t="page" class="${tab === 'page' ? 'on' : ''}">Page ${cur.page}${pageN ? ` <b>${pageN}</b>` : ''}</button><button data-dv="tab" data-t="doc" class="${tab === 'doc' ? 'on' : ''}">Whole document${docN ? ` <b>${docN}</b>` : ''}</button>`;
     side.innerHTML = `<div class="dv-sh"><div class="ptabs">${tabs}</div><button class="btn ghost icon-only dv-x" data-dv="comments" aria-label="Close comments">${sv('x')}</button></div>
-      <div class="pctx">${sv('doc')}<span>${tab === 'doc' ? 'Comments on the whole document' : api.esc(title ? `${cur.page} · ${title}` : 'Page ' + cur.page)}</span></div>
+      <div class="pctx">${sv('doc')}<span>${cur.file ? 'Comments on this file' : tab === 'doc' ? 'Comments on the whole document' : api.esc(title ? `${cur.page} · ${title}` : 'Page ' + cur.page)}</span></div>
       <div class="thread">${items.map(api.msgHtml).join('') || `<div class="empty">${tab === 'doc' ? 'No comments on the whole document yet.' : 'No comments on this page yet. Say what you think, or ask the other team a question.'}</div>`}</div>
       <div class="kindseg"><button data-dv="kind" data-k="comment" class="${kind === 'comment' ? 'on' : ''}">${api.si('chat')} Comment</button><button data-dv="kind" data-k="issue" class="${kind === 'issue' ? 'on bad' : ''}">${api.si('warn')} Raise an issue</button></div>
       <textarea id="dv-text" placeholder="${kind === 'issue' ? 'Describe the issue so the other team can act on it…' : 'Write a comment on ' + (tab === 'doc' ? 'this document' : 'page ' + cur.page) + '…'}">${api.esc(keep)}</textarea>
@@ -301,6 +395,15 @@
       const name = dlName(d), url = await urlFor(d, name), a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { api.toast('Could not download: ' + (e.message || e)); }
   }
+  async function downloadAll(r) {
+    for (const f of filesOf(r)) {
+      try {
+        const u = URL.createObjectURL(await api.store.docBlob(f.builtin ? r : f)), a = document.createElement('a');
+        a.href = u; a.download = dlName(f); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
+      } catch (e) { api.toast(`Could not download ${fileLabel(f)}: ${e.message || e}`); }
+      await new Promise((res) => setTimeout(res, 400));
+    }
+  }
   function zoom(f) { if (!cur) return; cur.zoom = Math.max(0.5, Math.min(2.5, f ? cur.zoom * f : 1)); const at = cur.page; cur.pages.forEach(drop); sizePages(); goTo(at, true); updateTop(); }
 
   /* ---------------- events ---------------- */
@@ -310,9 +413,10 @@
     if ((el = t.closest('[data-da]'))) {
       const d = find(el.dataset.id);
       if (el.dataset.da === 'open' && d) openDoc(d.id, 1);
-      else if (el.dataset.da === 'download' && d) download(d);
+      else if (el.dataset.da === 'download' && d) { if (filesOf(d).length > 1) downloadAll(d); else download(d); }
       else if (el.dataset.da === 'upload') openUpload();
-      else if (el.dataset.da === 'delete' && d && confirm(`Delete “${d.title}” for both teams? Its comments stay in the activity feed.`)) api.guard(async () => { await api.store.deleteDoc(d); await loadUploaded(); renderList(); api.toast('Document deleted'); });
+      else if (el.dataset.da === 'addfiles' && d) openUpload(null, d);
+      else if (el.dataset.da === 'delete' && d) deleteDocument(d);
       return;
     }
     if ((el = t.closest('.dcard[data-doc]')) && !t.closest('button')) { openDoc(el.dataset.doc, 1); return; }
@@ -321,6 +425,9 @@
       if (a === 'close') closeViewer(); else if (a === 'go') { goTo(+el.dataset.p); if (innerWidth <= 800) $('#docview').classList.remove('nav-open'); }
       else if (a === 'zin') zoom(1.2); else if (a === 'zout') zoom(1 / 1.2); else if (a === 'fit') zoom(0);
       else if (a === 'download') download(cur.d);
+      else if (a === 'file') { if (el.dataset.id !== cur.d.id) openDoc(el.dataset.id, 1); }
+      else if (a === 'addfiles') openUpload(null, rootOf(find(cur.d.id) || cur.d));
+      else if (a === 'rmfile') { const f = find(el.dataset.id); if (f) removeFile(f); }
       else if (a === 'link') { const link = location.origin + location.pathname + `#documents/${cur.d.id}${cur.file ? '' : '/' + cur.page}`; (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => api.toast(cur.file ? 'Link to this file copied' : 'Link to this page copied'), () => window.prompt('Copy this link', link)); }
       else if (a === 'comments') { $('#docview').classList.remove('nav-open'); $('#docview').classList.toggle('side-open'); }
       else if (a === 'pages') { $('#docview').classList.remove('side-open'); $('#docview').classList.toggle('nav-open'); }
@@ -329,22 +436,25 @@
       else if (a === 'post') postDocComment();
       return;
     }
-    if (t.closest('[data-up="close"]') || t.id === 'docup') { $('#docup').hidden = true; return; }
+    if ((el = t.closest('[data-up="rm"]'))) { if (up && !up.busy) { up.files.splice(+el.dataset.i, 1); $('#up-err').textContent = ''; autoTitle(); renderUpload(); } return; }
+    if ((el = t.closest('[data-up="mode"]'))) { if (up && !up.busy) { up.mode = el.dataset.m; renderUpload(); } return; }
+    if (t.closest('[data-up="close"]') || t.id === 'docup') { closeUpload(); return; }
     if (t.closest('#up-go')) { doUpload(); return; }
   });
-  document.addEventListener('change', (e) => { if (e.target.id === 'up-file') { pickFile(e.target.files[0]); e.target.value = ''; } });
+  document.addEventListener('change', (e) => { if (e.target.id === 'up-file') { const list = [...e.target.files]; e.target.value = ''; addPicked(list); } });
   document.addEventListener('keydown', (e) => {
     if (!api) return;
-    if (e.key === 'Escape' && !$('#docup').hidden) { e.stopImmediatePropagation(); $('#docup').hidden = true; return; }
+    if (e.key === 'Escape' && !$('#docup').hidden) { e.stopImmediatePropagation(); closeUpload(); return; }
     if (e.key === 'Escape' && cur) { e.stopImmediatePropagation(); if ($('#docview').classList.contains('side-open')) $('#docview').classList.remove('side-open'); else closeViewer(); return; }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.id === 'dv-text') { e.stopImmediatePropagation(); postDocComment(); return; }
     if (cur && cur.pdf && !/^(TEXTAREA|INPUT)$/.test(e.target.tagName) && !e.ctrlKey && !e.metaKey) {
       if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); goTo(cur.page + 1); } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goTo(cur.page - 1); }
     }
   }, true);
-  ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { if (view === 'docs' && !cur && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); document.body.classList.add('drop-on'); } }));
+  const canDrop = () => view === 'docs' && (!cur || !$('#docup').hidden);
+  ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { if (canDrop() && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); document.body.classList.add('drop-on'); } }));
   ['dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => { if (ev === 'dragleave' && e.relatedTarget) return; document.body.classList.remove('drop-on'); }));
-  document.addEventListener('drop', (e) => { if (view !== 'docs' || cur || !e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); openUpload(e.dataTransfer.files[0]); });
+  document.addEventListener('drop', (e) => { if (!canDrop() || !e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); const list = [...e.dataTransfer.files]; if ($('#docup').hidden) openUpload(list); else addPicked(list); });
   window.addEventListener('hashchange', () => { if (api && !cur) route(); });
   window.addEventListener('resize', () => { if (cur && cur.pdf && $('#dv-scroll')) { const w = pageWidth(); if (Math.abs(w - cur.w) > 40) { const at = cur.page; cur.pages.forEach(drop); sizePages(); goTo(at, true); } } });
 
@@ -355,10 +465,10 @@
       if (window.CalTpl) CalTpl.init(api);
       if (window.CalMeet) await CalMeet.init(api);
       await loadUploaded(); renderList(); route();
-      try { api.store.subscribe(async () => { await loadUploaded(); if (view === 'docs' && !cur) renderList(); if (window.CalTpl) CalTpl.onData(); if (window.CalMeet) CalMeet.onData(); }); } catch (e) { /* ignore */ }
+      try { api.store.subscribe(async () => { await loadUploaded(); if (view === 'docs' && !cur) renderList(); else if (cur) renderStrip(); if (window.CalTpl) CalTpl.onData(); if (window.CalMeet) CalMeet.onData(); }); } catch (e) { /* ignore */ }
     },
-    onData() { if (!api) return; if (window.CalMeet) CalMeet.onData(); if (view === 'docs' && !cur) renderList(); if (cur && (cur.pdf || cur.file)) { updateTop(); renderNav(); renderSide(); } },
-    nodeName(id) { if (window.CalMeet && CalMeet.isNode(id)) return CalMeet.nodeName(id); if (window.CalTpl && CalTpl.isNode(id)) return CalTpl.nodeName(id); const n = parseNode(id); if (!n) return id; const d = find(n.id); return d ? `${d.title} · ${n.page ? 'page ' + n.page : 'whole document'}` : id; },
+    onData() { if (!api) return; if (window.CalMeet) CalMeet.onData(); if (view === 'docs' && !cur) renderList(); if (cur && (cur.pdf || cur.file)) { updateTop(); renderNav(); renderSide(); renderStrip(); } },
+    nodeName(id) { if (window.CalMeet && CalMeet.isNode(id)) return CalMeet.nodeName(id); if (window.CalTpl && CalTpl.isNode(id)) return CalTpl.nodeName(id); const n = parseNode(id); if (!n) return id; const d = find(n.id); if (!d) return 'Removed file'; const r = rootOf(d); return `${r.title}${filesOf(r).length > 1 ? ' · ' + fileLabel(d) : ''} · ${n.page ? 'page ' + n.page : 'whole document'}`; },
     isDoc: (id) => !!parseNode(id) || !!(window.CalTpl && CalTpl.isNode(id)) || !!(window.CalMeet && CalMeet.isNode(id)),
     openNode(id) { if (window.CalMeet && CalMeet.isNode(id)) { setView('mt'); CalMeet.openNode(id); return; } if (window.CalTpl && CalTpl.isNode(id)) { setView('tpl'); CalTpl.openNode(id); return; } const n = parseNode(id); if (!n || !find(n.id)) return; setView('docs'); openDoc(n.id, n.page || 1); if (!n.page) tab = 'doc'; }
   };
