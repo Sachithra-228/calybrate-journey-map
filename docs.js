@@ -17,6 +17,19 @@
   const allDocs = () => [...BUILTIN.map((d) => ({ ...d, builtin: true })), ...uploaded];
   const find = (id) => allDocs().find((d) => d.id === id);
   const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  /* file types: PDFs get the page viewer, everything else gets a single preview (shared with Meetings) */
+  const extIn = (n) => ((/\.([A-Za-z0-9]{1,12})$/.exec(n || '') || [])[1] || '').toLowerCase();
+  const extOf = (d) => (d.builtin ? 'pdf' : extIn(d.fileName || d.path) || (d.fileName || d.path ? '' : 'pdf'));
+  const fileOf = (d) => ({ fileName: d.fileName || (extOf(d) ? 'file.' + extOf(d) : 'file'), mime: d.mime || '', size: d.size });
+  const isPdf = (d) => extOf(d) === 'pdf' || (!extOf(d) && d.mime === 'application/pdf');
+  const kindOf = (d) => (isPdf(d) ? 'pdf' : CalMeet.files.kind(fileOf(d)));
+  const extLabel = (d) => (isPdf(d) ? 'pdf' : extOf(d) || 'file').slice(0, 5).toUpperCase();
+  const extClass = (d) => (isPdf(d) ? 'pdf' : CalMeet.files.cls(fileOf(d)));
+  function dlName(d) {
+    if (d.builtin) return d.url.split('/').pop();
+    const e = extOf(d), base = (d.title || '').replace(/[^\p{L}\p{M}\p{N}\u200d _.()-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'document';
+    return !e || base.toLowerCase().endsWith('.' + e) ? base : `${base}.${e}`;
+  }
   const IC = {
     map: '<circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M8 7.2l3 8.4M16 7.2l-3 8.4"/>',
     doc: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
@@ -57,7 +70,7 @@
   function card(d) {
     const cc = commentCount(d.id), oi = openIssues(d.id), mine = !d.builtin && api.profile() && d.uploaderId === api.profile().id;
     return `<article class="dcard" data-doc="${api.esc(d.id)}">
-      <div class="dthumb" data-thumb="${api.esc(d.id)}"><span class="dpdf">${sv('doc', 'dsvg')}<b>PDF</b></span>${d.tag ? `<span class="dtag">${api.esc(d.tag)}</span>` : ''}</div>
+      <div class="dthumb k-${extClass(d)}"${['pdf', 'image'].includes(kindOf(d)) ? ` data-thumb="${api.esc(d.id)}"` : ''}><span class="dpdf">${sv('doc', 'dsvg')}<b>${api.esc(extLabel(d))}</b></span>${d.tag ? `<span class="dtag">${api.esc(d.tag)}</span>` : ''}</div>
       <div class="dbody"><h3>${api.esc(d.title)}</h3><p>${api.esc(d.desc || 'No description.')}</p>
         <div class="dmeta">${d.pages ? `<span>${d.pages} pages</span>` : ''}<span>${mb(d.size)}</span>${d.builtin ? '<span>Built in</span>' : `<span>${api.teamBadge(d.team)} ${api.esc(d.name || '')} · ${api.ago(d.ts)}</span>`}</div>
         <div class="dact"><button class="btn primary" data-da="open" data-id="${api.esc(d.id)}">${sv('eye')} Preview</button><button class="btn ghost" data-da="download" data-id="${api.esc(d.id)}">${sv('dl')} Download</button>
@@ -66,19 +79,23 @@
   function renderList() {
     if (!api) return;
     const v = $('#docs-view');
-    v.innerHTML = `<div class="vhead"><div><h1>Documents</h1><p>Design documents for both teams. Preview them here, download a copy, and comment on any page.</p></div>
-      <div class="vact"><button class="btn primary" data-da="upload">${sv('up')} Upload PDF</button></div></div>
+    v.innerHTML = `<div class="vhead"><div><h1>Documents</h1><p>Documents and files for both teams. Preview them here, download a copy, and comment on them.</p></div>
+      <div class="vact"><button class="btn primary" data-da="upload">${sv('up')} Upload file</button></div></div>
       <div class="dgrid">${allDocs().map(card).join('')}
-        <button class="dcard dadd" data-da="upload"><span class="dplus">${sv('plus', 'dsvg')}</span><b>Upload a PDF</b><small>or drop a file here</small></button></div>`;
+        <button class="dcard dadd" data-da="upload"><span class="dplus">${sv('plus', 'dsvg')}</span><b>Upload a file</b><small>or drop a file here</small></button></div>`;
     thumbs();
   }
-  /* first-page picture on each card, drawn once with pdf.js when the card scrolls into view */
+  /* card picture, made once when the card scrolls into view: first page for PDFs, the picture itself for images */
   const thumbCache = {};
   let thumbIO = null;
   function applyThumb(el, url) { el.classList.add('has-img'); el.style.backgroundImage = `url(${url})`; }
   async function drawThumb(el) {
     const d = find(el.dataset.thumb); if (!d) return;
     try {
+      if (!isPdf(d)) {
+        if (d.size > 8 * 1048576 || extOf(d) === 'svg') return;
+        const blob = await api.store.docBlob(d), img = URL.createObjectURL(blob); thumbCache[d.id] = img; applyThumb(el, img); return;
+      }
       const lib = await loadPdfJs(), url = await urlFor(d), pdf = await lib.getDocument({ url, rangeChunkSize: 131072, disableAutoFetch: true }).promise, page = await pdf.getPage(1);
       const v0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: 640 / v0.width }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
       await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
@@ -93,17 +110,17 @@
   async function loadUploaded() { try { uploaded = await api.store.listDocs(); } catch (e) { uploaded = []; } }
 
   /* ---------------- upload ---------------- */
+  const UP_HINT = 'PDF, Word, Excel, CSV, images or any other file, up to 50 MB';
   function openUpload(file) {
-    pendingFile = null; $('#docup').hidden = false; $('#up-err').textContent = ''; $('#up-title').value = ''; $('#up-desc').value = ''; $('#up-name').textContent = 'No file chosen'; $('#up-go').disabled = true; $('#up-drop').classList.remove('has');
+    pendingFile = null; $('#docup').hidden = false; $('#up-err').textContent = ''; $('#up-title').value = ''; $('#up-desc').value = ''; $('#up-name').textContent = UP_HINT; $('#up-go').disabled = true; $('#up-drop').classList.remove('has');
     if (file) pickFile(file);
   }
   function pickFile(f) {
     const err = $('#up-err'); err.textContent = '';
     if (!f) return;
-    if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) { err.textContent = 'Please choose a PDF file.'; return; }
     if (f.size > 50 * 1024 * 1024) { err.textContent = 'That file is over 50 MB. Compress it or split it first.'; return; }
     pendingFile = f; $('#up-name').textContent = `${f.name} · ${mb(f.size)}`; $('#up-drop').classList.add('has'); $('#up-go').disabled = false;
-    if (!$('#up-title').value) $('#up-title').value = f.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim();
+    if (!$('#up-title').value) $('#up-title').value = f.name.replace(/\.[A-Za-z0-9]{1,12}$/, '').replace(/[-_]+/g, ' ').trim().slice(0, 200);
   }
   async function doUpload() {
     if (!pendingFile) return;
@@ -113,7 +130,8 @@
       $('#docup').hidden = true; await loadUploaded(); renderList(); api.toast('Document uploaded');
     } catch (e) {
       const m = e.message || String(e);
-      $('#up-err').textContent = /documents|relation|schema cache|bucket/i.test(m) ? 'Uploads need a one-time setup: run supabase/documents.sql in Supabase (see SETUP.md).' : m;
+      $('#up-err').textContent = /mime type .*not supported|invalid_mime_type/i.test(m) ? 'The shared storage still accepts PDFs only. Run the updated supabase/documents.sql in Supabase once (see SETUP.md).'
+        : /documents|relation|schema cache|bucket/i.test(m) ? 'Uploads need a one-time setup: run supabase/documents.sql in Supabase (see SETUP.md).' : m;
     }
     btn.textContent = 'Upload'; btn.disabled = !pendingFile;
   }
@@ -135,6 +153,7 @@
   async function openDoc(id, page) {
     const d = find(id); if (!d) return;
     closeViewer(true);
+    if (!isPdf(d)) return openFile(d);
     const dv = $('#docview'); dv.hidden = false; document.body.classList.add('doc-open');
     cur = { d, page: page || 1, total: d.pages || 0, zoom: 1, pdf: null, titles: {}, pages: [], obs: null, tok: Date.now() };
     kind = 'comment'; tab = 'page';
@@ -148,7 +167,27 @@
       buildPages(); renderShell(); goTo(cur.page, true); loadTitles(cur.tok);
     } catch (e) { if (cur && cur.d === d) renderShell(null, e.message || 'Could not open this document.'); }
   }
+  async function openFile(d) {
+    const dv = $('#docview'), f = fileOf(d), me = { d, file: true, page: 0, total: 0, pdf: null, titles: {}, urls: [], tok: Date.now() };
+    cur = me; kind = 'comment'; tab = 'doc'; dv.hidden = false; dv.classList.remove('nav-open', 'side-open'); document.body.classList.add('doc-open');
+    dv.innerHTML = `<div class="dv-top"><button class="btn ghost" data-dv="close">${sv('left')} <span class="hide-m">Documents</span></button><span class="mt-ext ${extClass(d)}">${api.esc(extLabel(d))}</span><strong class="dv-title">${api.esc(d.title)}</strong>
+      <div class="dv-ctl"><span class="dv-page">${mb(d.size)}</span><button class="btn ghost hide-m" data-dv="link" title="Copy a link to this file">${sv('link')} Link</button><button class="btn primary" data-dv="download">${sv('dl')} <span class="hide-m">Download</span></button>
+        <button class="btn ghost dv-cbtn" data-dv="comments" aria-label="Comments">${sv('chat')} <b id="dv-cc"></b></button></div></div>
+      <div class="dv-main"><div class="dv-file mtp-body" id="dv-file"><div class="mtp-msg"><span class="mtp-spin"></span>Loading preview…</div></div><aside class="dv-side" id="dv-side"></aside></div>`;
+    renderSide(); updateTop();
+    history.replaceState(null, '', location.pathname + location.search + `#documents/${d.id}`);
+    api.markNodeSeen(nodeId(d.id, 0));
+    const body = $('#dv-file'), alive = () => cur === me;
+    const fail = (msg) => { if (alive()) body.innerHTML = `<div class="mtp-msg"><b>${api.esc(msg)}</b><span>You can still download the file.</span><button class="btn primary sm" data-dv="download">${sv('dl')} Download</button></div>`; };
+    try {
+      if (CalMeet.files.kind(f) === 'other') return fail(CalMeet.files.noPreview(f));
+      const raw = await api.store.docBlob(d);
+      const url = (blob) => { const u = URL.createObjectURL(blob); me.urls.push(u); return u; };
+      if (alive() && !(await CalMeet.files.render(body, f, raw, alive, url))) fail(CalMeet.files.noPreview(f));
+    } catch (e) { fail(e.message || 'Could not open the file'); }
+  }
   function closeViewer(quiet) {
+    if (cur && cur.urls) cur.urls.forEach((u) => URL.revokeObjectURL(u));
     if (cur && cur.obs) cur.obs.disconnect();
     if (cur && cur.pdf) { try { cur.pdf.destroy(); } catch (e) { /* ignore */ } }
     cur = null; $('#docview').hidden = true; $('#docview').innerHTML = ''; document.body.classList.remove('doc-open');
@@ -216,8 +255,8 @@
     api.markNodeSeen(nodeId(cur.d.id, cur.page));
   }
   function updateTop() {
+    const cc = $('#dv-cc'); if (cc) cc.textContent = api.S().comments.filter((c) => c.nodeId.startsWith(`doc:${cur.d.id}:`)).length || '';
     const pg = $('#dv-pg'); if (!pg) return; pg.textContent = `Page ${cur.page} of ${cur.total}`; $('#dv-pb').textContent = `${cur.page}/${cur.total}`; $('#dv-z').textContent = Math.round(cur.zoom * 100) + '%';
-    const n = api.S().comments.filter((c) => c.nodeId.startsWith(`doc:${cur.d.id}:`)).length; $('#dv-cc').textContent = n || '';
   }
   async function loadTitles(tok) {
     for (let i = 1; i <= cur.total; i++) {
@@ -243,7 +282,8 @@
     const p = tab === 'doc' ? 0 : cur.page, nid = nodeId(cur.d.id, p), items = api.S().comments.filter((c) => c.nodeId === nid), keep = ($('#dv-text') || {}).value || '';
     const pageN = api.S().comments.filter((c) => c.nodeId === nodeId(cur.d.id, cur.page)).length, docN = api.S().comments.filter((c) => c.nodeId === nodeId(cur.d.id, 0)).length;
     const title = cur.titles[cur.page] || '';
-    side.innerHTML = `<div class="dv-sh"><div class="ptabs"><button data-dv="tab" data-t="page" class="${tab === 'page' ? 'on' : ''}">Page ${cur.page}${pageN ? ` <b>${pageN}</b>` : ''}</button><button data-dv="tab" data-t="doc" class="${tab === 'doc' ? 'on' : ''}">Whole document${docN ? ` <b>${docN}</b>` : ''}</button></div><button class="btn ghost icon-only dv-x" data-dv="comments" aria-label="Close comments">${sv('x')}</button></div>
+    const tabs = cur.file ? `<button class="on">Comments${docN ? ` <b>${docN}</b>` : ''}</button>` : `<button data-dv="tab" data-t="page" class="${tab === 'page' ? 'on' : ''}">Page ${cur.page}${pageN ? ` <b>${pageN}</b>` : ''}</button><button data-dv="tab" data-t="doc" class="${tab === 'doc' ? 'on' : ''}">Whole document${docN ? ` <b>${docN}</b>` : ''}</button>`;
+    side.innerHTML = `<div class="dv-sh"><div class="ptabs">${tabs}</div><button class="btn ghost icon-only dv-x" data-dv="comments" aria-label="Close comments">${sv('x')}</button></div>
       <div class="pctx">${sv('doc')}<span>${tab === 'doc' ? 'Comments on the whole document' : api.esc(title ? `${cur.page} · ${title}` : 'Page ' + cur.page)}</span></div>
       <div class="thread">${items.map(api.msgHtml).join('') || `<div class="empty">${tab === 'doc' ? 'No comments on the whole document yet.' : 'No comments on this page yet. Say what you think, or ask the other team a question.'}</div>`}</div>
       <div class="kindseg"><button data-dv="kind" data-k="comment" class="${kind === 'comment' ? 'on' : ''}">${api.si('chat')} Comment</button><button data-dv="kind" data-k="issue" class="${kind === 'issue' ? 'on bad' : ''}">${api.si('warn')} Raise an issue</button></div>
@@ -258,7 +298,7 @@
   }
   async function download(d) {
     try {
-      const url = await urlFor(d, true), a = document.createElement('a'); a.href = url; a.download = d.builtin ? d.url.split('/').pop() : (d.title || 'document') + '.pdf'; document.body.appendChild(a); a.click(); a.remove();
+      const name = dlName(d), url = await urlFor(d, name), a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { api.toast('Could not download: ' + (e.message || e)); }
   }
   function zoom(f) { if (!cur) return; cur.zoom = Math.max(0.5, Math.min(2.5, f ? cur.zoom * f : 1)); const at = cur.page; cur.pages.forEach(drop); sizePages(); goTo(at, true); updateTop(); }
@@ -281,7 +321,7 @@
       if (a === 'close') closeViewer(); else if (a === 'go') { goTo(+el.dataset.p); if (innerWidth <= 800) $('#docview').classList.remove('nav-open'); }
       else if (a === 'zin') zoom(1.2); else if (a === 'zout') zoom(1 / 1.2); else if (a === 'fit') zoom(0);
       else if (a === 'download') download(cur.d);
-      else if (a === 'link') { const link = location.origin + location.pathname + `#documents/${cur.d.id}/${cur.page}`; (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => api.toast('Link to this page copied'), () => window.prompt('Copy this link', link)); }
+      else if (a === 'link') { const link = location.origin + location.pathname + `#documents/${cur.d.id}${cur.file ? '' : '/' + cur.page}`; (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => api.toast(cur.file ? 'Link to this file copied' : 'Link to this page copied'), () => window.prompt('Copy this link', link)); }
       else if (a === 'comments') { $('#docview').classList.remove('nav-open'); $('#docview').classList.toggle('side-open'); }
       else if (a === 'pages') { $('#docview').classList.remove('side-open'); $('#docview').classList.toggle('nav-open'); }
       else if (a === 'tab') { tab = el.dataset.t; renderSide(); }
@@ -298,7 +338,7 @@
     if (e.key === 'Escape' && !$('#docup').hidden) { e.stopImmediatePropagation(); $('#docup').hidden = true; return; }
     if (e.key === 'Escape' && cur) { e.stopImmediatePropagation(); if ($('#docview').classList.contains('side-open')) $('#docview').classList.remove('side-open'); else closeViewer(); return; }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.id === 'dv-text') { e.stopImmediatePropagation(); postDocComment(); return; }
-    if (cur && !/^(TEXTAREA|INPUT)$/.test(e.target.tagName) && !e.ctrlKey && !e.metaKey) {
+    if (cur && cur.pdf && !/^(TEXTAREA|INPUT)$/.test(e.target.tagName) && !e.ctrlKey && !e.metaKey) {
       if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); goTo(cur.page + 1); } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goTo(cur.page - 1); }
     }
   }, true);
@@ -317,7 +357,7 @@
       await loadUploaded(); renderList(); route();
       try { api.store.subscribe(async () => { await loadUploaded(); if (view === 'docs' && !cur) renderList(); if (window.CalTpl) CalTpl.onData(); if (window.CalMeet) CalMeet.onData(); }); } catch (e) { /* ignore */ }
     },
-    onData() { if (!api) return; if (window.CalMeet) CalMeet.onData(); if (view === 'docs' && !cur) renderList(); if (cur && cur.pdf) { updateTop(); renderNav(); const ta = $('#dv-text'); renderSide(); if (ta && document.activeElement !== ta) { /* keep draft */ } } },
+    onData() { if (!api) return; if (window.CalMeet) CalMeet.onData(); if (view === 'docs' && !cur) renderList(); if (cur && (cur.pdf || cur.file)) { updateTop(); renderNav(); renderSide(); } },
     nodeName(id) { if (window.CalMeet && CalMeet.isNode(id)) return CalMeet.nodeName(id); if (window.CalTpl && CalTpl.isNode(id)) return CalTpl.nodeName(id); const n = parseNode(id); if (!n) return id; const d = find(n.id); return d ? `${d.title} · ${n.page ? 'page ' + n.page : 'whole document'}` : id; },
     isDoc: (id) => !!parseNode(id) || !!(window.CalTpl && CalTpl.isNode(id)) || !!(window.CalMeet && CalMeet.isNode(id)),
     openNode(id) { if (window.CalMeet && CalMeet.isNode(id)) { setView('mt'); CalMeet.openNode(id); return; } if (window.CalTpl && CalTpl.isNode(id)) { setView('tpl'); CalTpl.openNode(id); return; } const n = parseNode(id); if (!n || !find(n.id)) return; setView('docs'); openDoc(n.id, n.page || 1); if (!n.page) tab = 'doc'; }

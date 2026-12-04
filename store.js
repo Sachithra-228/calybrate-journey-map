@@ -63,11 +63,12 @@
         const d = read(); d.attachments = d.attachments.filter((x) => x.id !== a.id); d.comments = d.comments.filter((c) => c.attachmentId !== a.id); write(d);
       },
       async attachmentUrl(a) { return a.url; },
-      /* uploaded documents (PDF) live in IndexedDB in demo mode: localStorage is far too small for them */
-      async listDocs() { const all = (await idbTx('readonly', (s) => s.getAll())) || []; return all.map((d) => ({ id: d.id, title: d.title, desc: d.desc, size: d.size, team: d.team, name: d.name, uploaderId: d.uploaderId, ts: d.ts })); },
-      async addDoc(p, { file, title, desc }) { const id = uid(); await idbTx('readwrite', (s) => s.put({ id, title, desc: desc || '', size: file.size, team: p.team, name: p.name, uploaderId: p.id, ts: Date.now(), blob: file })); return id; },
+      /* uploaded documents (any file type) live in IndexedDB in demo mode: localStorage is far too small for them */
+      async listDocs() { const all = (await idbTx('readonly', (s) => s.getAll())) || []; return all.map((d) => ({ id: d.id, title: d.title, desc: d.desc, size: d.size, fileName: d.fileName || '', mime: d.mime || '', team: d.team, name: d.name, uploaderId: d.uploaderId, ts: d.ts })); },
+      async addDoc(p, { file, title, desc }) { const id = uid(); await idbTx('readwrite', (s) => s.put({ id, title, desc: desc || '', size: file.size, fileName: file.name, mime: file.type || '', team: p.team, name: p.name, uploaderId: p.id, ts: Date.now(), blob: file })); return id; },
       async deleteDoc(d) { await idbTx('readwrite', (s) => s.delete(d.id)); },
-      async docUrl(d) { const r = await idbTx('readonly', (s) => s.get(d.id)); if (!r) throw new Error('Document not found'); return URL.createObjectURL(r.blob); },
+      async docUrl(d) { return URL.createObjectURL(await this.docBlob(d)); },
+      async docBlob(d) { const r = await idbTx('readonly', (s) => s.get(d.id)); if (!r) throw new Error('Document not found'); return r.blob; },
       /* page templates (a folder of html / css / js / images) */
       async listTpls() { const all = (await idbTx('readonly', (s) => s.getAll(), 'tpls')) || []; return all.map((t) => ({ id: t.id, title: t.title, desc: t.desc, entry: t.entry, files: (t.files || []).map((f) => ({ path: f.path, size: f.size })), team: t.team, name: t.name, uploaderId: t.uploaderId, ts: t.ts })).sort((a, b) => b.ts - a.ts); },
       async createTpl(p, { title, desc }) { const id = uid(); await idbTx('readwrite', (s) => s.put({ id, title, desc: desc || '', entry: '', files: [], team: p.team, name: p.name, uploaderId: p.id, ts: Date.now() }), 'tpls'); return id; },
@@ -175,19 +176,24 @@
       async listDocs() {
         const r = await sb.from('documents').select('*').order('created_at', { ascending: false });
         if (r.error) { if (/does not exist|schema cache|relation/i.test(r.error.message || '')) return []; throw r.error; }
-        return r.data.map((d) => ({ id: d.id, title: d.title, desc: d.description || '', size: d.size, team: d.team, name: d.display_name, uploaderId: d.uploader, ts: toTs(d.created_at), path: d.path }));
+        return r.data.map((d) => ({ id: d.id, title: d.title, desc: d.description || '', size: d.size, fileName: d.file_name || '', mime: d.mime || '', team: d.team, name: d.display_name, uploaderId: d.uploader, ts: toTs(d.created_at), path: d.path }));
       },
       async addDoc(p, { file, title, desc }) {
-        const path = `${uid()}.pdf`;
-        ok(await sb.storage.from('documents').upload(path, file, { contentType: 'application/pdf' }));
-        const r = await sb.from('documents').insert({ title, description: desc || null, path, size: file.size, uploader: p.id, team: p.team, display_name: p.name });
+        const ext = ((/\.([A-Za-z0-9]{1,12})$/.exec(file.name) || [])[1] || '').toLowerCase(), path = ext ? `${uid()}.${ext}` : uid();
+        ok(await sb.storage.from('documents').upload(path, file, { contentType: file.type || 'application/octet-stream' }));
+        const r = await sb.from('documents').insert({ title, description: desc || null, path, file_name: file.name, mime: file.type || null, size: file.size, uploader: p.id, team: p.team, display_name: p.name });
         if (r.error) { await sb.storage.from('documents').remove([path]); throw r.error; }
       },
       async deleteDoc(d) { ok(await sb.from('documents').delete().eq('id', d.id)); await sb.storage.from('documents').remove([d.path]); },
       async docUrl(d, download) {
-        const { data, error } = await sb.storage.from('documents').createSignedUrl(d.path, 3600, download ? { download: (d.title || 'document').replace(/[^\w .-]/g, '') + '.pdf' } : undefined);
+        const { data, error } = await sb.storage.from('documents').createSignedUrl(d.path, 3600, download ? { download } : undefined);
         if (error) throw error;
         return data.signedUrl;
+      },
+      async docBlob(d) {
+        const r = await sb.storage.from('documents').download(d.path);
+        if (r.error) throw r.error;
+        return r.data;
       },
       async listTpls() {
         const r = await sb.from('templates').select('*').order('created_at', { ascending: false });

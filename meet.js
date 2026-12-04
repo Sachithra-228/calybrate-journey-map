@@ -41,15 +41,17 @@
     if (['xlsx', 'xlsm', 'xls', 'ods'].includes(e)) return 'sheet';
     if (e === 'docx') return 'docx';
     if (['txt', 'md', 'json', 'log', 'xml', 'yml', 'yaml'].includes(e) || /^text\//.test(m)) return 'text';
+    if (['mp4', 'webm', 'mov', 'm4v'].includes(e) || /^video\//.test(m)) return 'video';
+    if (['mp3', 'wav', 'm4a', 'ogg'].includes(e) || /^audio\//.test(m)) return 'audio';
     return 'other';
   };
-  const extClass = (f) => ({ pdf: 'pdf', image: 'img', csv: 'xls', sheet: 'xls', docx: 'doc', text: 'txt', other: 'oth' }[kindOf(f)]);
+  const extClass = (f) => (extOf(f.fileName) === 'doc' ? 'doc' : { pdf: 'pdf', image: 'img', csv: 'xls', sheet: 'xls', docx: 'doc', text: 'txt' }[kindOf(f)] || 'oth');
   const extLabel = (f) => (extOf(f.fileName) || 'file').slice(0, 4);
 
   const freshDraft = () => ({ title: '', notes: '', vis: 'both', date: '', files: [] });
   let api = null, meetings = [], mfiles = [], tasks = [], visible = false, started = false;
   let tab = 'meetings', cal = { y: new Date().getFullYear(), m: new Date().getMonth() }, selDate = null, disc = null;
-  let filter = 'all', query = '', editTask = null, sortDesc = false, busy = false, prevUrls = [], editMeet = null, exportOpen = false, draft = freshDraft(), taskImgs = [];
+  let filter = 'all', query = '', editTask = null, sortDesc = false, busy = false, prevUrls = [], prevTok = 0, editMeet = null, exportOpen = false, draft = freshDraft(), taskImgs = [];
   const thumbP = new Map(), thumbUrl = new Map();
   const nowCal = () => { const d = new Date(); cal = { y: d.getFullYear(), m: d.getMonth() }; };
   const me = () => api.profile();
@@ -434,36 +436,50 @@
     const body = r.map((x, i) => `<tr><td class="rn">${i + 1}</td>${Array.from({ length: w }, (_, j) => cell(x[j])).join('')}</tr>`).join('');
     return `<div class="mt-sheetwrap"><table class="mt-pt"><tbody>${body}</tbody></table></div>${cut ? `<p class="mt-pnote">Showing the first ${MAXR} rows. Download the file to see the rest.</p>` : ''}`;
   }
+  /* Draws a live preview of a file into `body`. The Documents tab uses it too (CalMeet.files).
+     alive() says the preview is still wanted; url(blob) makes an object URL that the caller revokes later.
+     Resolves false when this file type has no live preview. HTML is only ever shown as text. */
+  async function renderFile(body, f, raw, alive, url) {
+    const kind = kindOf(f), ext = extOf(f.fileName), type = (prefix, fallback) => ((raw.type || '').startsWith(prefix) ? raw.type : fallback);
+    if (kind === 'pdf') body.innerHTML = `<iframe class="mtp-frame" title="${esc(f.fileName)}" src="${url(new Blob([raw], { type: 'application/pdf' }))}"></iframe>`;
+    else if (kind === 'image') {
+      /* an SVG can carry scripts: a data: URL keeps it away from this site even if someone opens the picture in a new tab */
+      const svg = ext === 'svg' || /svg/.test(raw.type || ''), src = svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(await raw.text()) : url(new Blob([raw], { type: type('image/', 'image/png') }));
+      if (alive()) body.innerHTML = `<div class="mtp-img"><img alt="${esc(f.fileName)}" src="${esc(src)}"></div>`;
+    } else if (kind === 'video') body.innerHTML = `<div class="mtp-img"><video controls playsinline src="${url(new Blob([raw], { type: type('video/', 'video/mp4') }))}"></video></div>`;
+    else if (kind === 'audio') body.innerHTML = `<div class="mtp-img"><audio controls src="${url(new Blob([raw], { type: type('audio/', 'audio/mpeg') }))}"></audio></div>`;
+    else if (kind === 'csv') { const text = (await raw.slice(0, 3000000).text()).replace(/^\uFEFF/, ''), tabbed = ext === 'tsv'; if (alive()) body.innerHTML = tableHtml(text.replace(/\r/g, '').split('\n').filter((l) => l.length).map((l) => (tabbed ? l.split('\t') : splitCsv(l)))); }
+    else if (kind === 'text') { const text = await raw.slice(0, 300000).text(); if (alive()) body.innerHTML = `<pre class="mtp-text">${esc(text)}</pre>${raw.size > 300000 ? '<p class="mt-pnote">Showing the start of the file. Download it to see everything.</p>' : ''}`; }
+    else if (kind === 'sheet') {
+      await loadXlsx();
+      const wb = window.XLSX.read(await raw.arrayBuffer(), { type: 'array' }), sheets = wb.SheetNames.map((n) => ({ name: n, rows: window.XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) }));
+      if (!alive()) return true;
+      const draw = (i) => { body.innerHTML = `${sheets.length > 1 ? `<div class="mt-sheettabs">${sheets.map((s, j) => `<button data-sh="${j}" class="${j === i ? 'on' : ''}">${esc(s.name)}</button>`).join('')}</div>` : ''}${tableHtml(sheets[i].rows)}`; $$('[data-sh]', body).forEach((b) => b.addEventListener('click', () => draw(+b.dataset.sh))); };
+      draw(0);
+    } else if (kind === 'docx') {
+      await loadMammoth();
+      const r = await window.mammoth.convertToHtml({ arrayBuffer: await raw.arrayBuffer() });
+      if (!alive()) return true;
+      const css = 'body{font:15px/1.65 Georgia,serif;color:#1a1a1a;background:#fff;margin:0;padding:34px 40px;max-width:820px}h1,h2,h3{font-family:Arial,sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 9px}img{max-width:100%}';
+      const frame = document.createElement('iframe'); frame.className = 'mtp-frame paper'; frame.setAttribute('sandbox', ''); frame.title = f.fileName; frame.srcdoc = `<!doctype html><meta charset="utf-8"><style>${css}</style>${r.value || '<p>This document has no text.</p>'}`;
+      body.innerHTML = ''; body.appendChild(frame);
+    } else return false;
+    return true;
+  }
+  const noPreview = (f) => (extOf(f.fileName) === 'doc' ? 'Old .doc files cannot be previewed. Save it as .docx or PDF to see it here.' : 'This file type has no live preview.');
   const blobUrl = (blob) => { const u = URL.createObjectURL(blob); prevUrls.push(u); return u; };
-  function closePreview() { const p = $('#mt-prev'); if (p) p.hidden = true; prevUrls.forEach((u) => URL.revokeObjectURL(u)); prevUrls = []; const b = $('#mt-prev .mtp-body'); if (b) b.innerHTML = ''; document.body.classList.remove('mt-prevopen'); }
+  function closePreview() { prevTok++; const p = $('#mt-prev'); if (p) p.hidden = true; prevUrls.forEach((u) => URL.revokeObjectURL(u)); prevUrls = []; const b = $('#mt-prev .mtp-body'); if (b) b.innerHTML = ''; document.body.classList.remove('mt-prevopen'); }
   async function previewFile(id) {
     const f = mfiles.find((x) => x.id === id); if (!f) return;
-    const p = $('#mt-prev'), body = $('.mtp-body', p); let cur = id;
+    const p = $('#mt-prev'), body = $('.mtp-body', p), tok = ++prevTok, alive = () => tok === prevTok;
     prevUrls.forEach((u) => URL.revokeObjectURL(u)); prevUrls = [];
     $('.mtp-title', p).innerHTML = `<span class="mt-ext ${extClass(f)}">${esc(extLabel(f))}</span><b>${esc(f.fileName)}</b><small>${mb(f.size)}</small>`;
     $('[data-mt="pdl"]', p).dataset.id = id;
     body.innerHTML = '<div class="mtp-msg"><span class="mtp-spin"></span>Loading preview…</div>'; p.hidden = false; document.body.classList.add('mt-prevopen');
-    const fail = (msg) => { if (cur === id) body.innerHTML = `<div class="mtp-msg"><b>${esc(msg)}</b><span>You can still download the file.</span><button class="btn primary sm" data-mt="pdl" data-id="${esc(id)}">${sv('dl')} Download</button></div>`; };
+    const fail = (msg) => { if (alive()) body.innerHTML = `<div class="mtp-msg"><b>${esc(msg)}</b><span>You can still download the file.</span><button class="btn primary sm" data-mt="pdl" data-id="${esc(id)}">${sv('dl')} Download</button></div>`; };
     try {
-      const raw = await api.store.meetingFileBlob(f), kind = kindOf(f);
-      if (kind === 'pdf') body.innerHTML = `<iframe class="mtp-frame" title="${esc(f.fileName)}" src="${blobUrl(new Blob([raw], { type: 'application/pdf' }))}"></iframe>`;
-      else if (kind === 'image') body.innerHTML = `<div class="mtp-img"><img alt="${esc(f.fileName)}" src="${blobUrl(new Blob([raw], { type: raw.type || 'image/' + (extOf(f.fileName) === 'svg' ? 'svg+xml' : extOf(f.fileName) || 'png') }))}"></div>`;
-      else if (kind === 'csv') { const text = (await raw.slice(0, 3000000).text()).replace(/^﻿/, ''), tabbed = extOf(f.fileName) === 'tsv'; body.innerHTML = tableHtml(text.replace(/\r/g, '').split('\n').filter((l) => l.length).map((l) => (tabbed ? l.split('\t') : splitCsv(l)))); }
-      else if (kind === 'text') { const text = await raw.slice(0, 300000).text(); body.innerHTML = `<pre class="mtp-text">${esc(text)}</pre>${raw.size > 300000 ? '<p class="mt-pnote">Showing the start of the file. Download it to see everything.</p>' : ''}`; }
-      else if (kind === 'sheet') {
-        await loadXlsx();
-        const wb = window.XLSX.read(await raw.arrayBuffer(), { type: 'array' }), sheets = wb.SheetNames.map((n) => ({ name: n, rows: window.XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) }));
-        if (cur !== id) return;
-        const draw = (i) => { body.innerHTML = `${sheets.length > 1 ? `<div class="mt-sheettabs">${sheets.map((s, j) => `<button data-sh="${j}" class="${j === i ? 'on' : ''}">${esc(s.name)}</button>`).join('')}</div>` : ''}${tableHtml(sheets[i].rows)}`; $$('[data-sh]', body).forEach((b) => b.addEventListener('click', () => draw(+b.dataset.sh))); };
-        draw(0);
-      } else if (kind === 'docx') {
-        await loadMammoth();
-        const r = await window.mammoth.convertToHtml({ arrayBuffer: await raw.arrayBuffer() });
-        if (cur !== id) return;
-        const css = 'body{font:15px/1.65 Georgia,serif;color:#1a1a1a;background:#fff;margin:0;padding:34px 40px;max-width:820px}h1,h2,h3{font-family:Arial,sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 9px}img{max-width:100%}';
-        const frame = document.createElement('iframe'); frame.className = 'mtp-frame paper'; frame.setAttribute('sandbox', ''); frame.title = f.fileName; frame.srcdoc = `<!doctype html><meta charset="utf-8"><style>${css}</style>${r.value || '<p>This document has no text.</p>'}`;
-        body.innerHTML = ''; body.appendChild(frame);
-      } else fail(extOf(f.fileName) === 'doc' ? 'Old .doc files cannot be previewed. Save it as .docx or PDF to see it here.' : 'This file type has no live preview.');
+      const raw = await api.store.meetingFileBlob(f);
+      if (alive() && !(await renderFile(body, f, raw, alive, blobUrl))) fail(noPreview(f));
     } catch (e) { fail(e.message || 'Could not open the file'); }
   }
   async function downloadFile(id) {
@@ -570,6 +586,7 @@
 
   /* ---------------- public ---------------- */
   window.CalMeet = {
+    files: { kind: kindOf, cls: extClass, ext: extOf, render: renderFile, noPreview },
     init(a) { api = a; bind(); return refresh(); },
     show() { visible = true; refresh(); },
     hide() { visible = false; disc = null; exportOpen = false; renderDrawer(); closePreview(); },
